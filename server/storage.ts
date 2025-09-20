@@ -1,4 +1,4 @@
-import { type Email, type InsertEmail, type TempAccount, type InsertTempAccount, emails, tempAccounts } from "@shared/schema";
+import { type Email, type InsertEmail, type TempAccount, type InsertTempAccount, type ForwardingRule, type InsertForwardingRule, emails, tempAccounts, forwardingRules } from "@shared/schema";
 import { db } from "./db";
 import { eq, lt, gt, desc } from "drizzle-orm";
 
@@ -15,6 +15,12 @@ export interface IStorage {
   createTempAccount(account: InsertTempAccount): Promise<TempAccount>;
   deleteTempAccount(email: string): Promise<void>;
   getActiveTempAccounts(): Promise<TempAccount[]>;
+  
+  // Forwarding rules operations
+  getForwardingRules(tempAccountId: string): Promise<ForwardingRule[]>;
+  createForwardingRule(rule: InsertForwardingRule): Promise<ForwardingRule>;
+  updateForwardingRule(id: string, isActive: boolean): Promise<void>;
+  deleteForwardingRule(id: string): Promise<void>;
 }
 
 export class DatabaseStorage implements IStorage {
@@ -94,6 +100,33 @@ export class DatabaseStorage implements IStorage {
       .select()
       .from(tempAccounts)
       .where(gt(tempAccounts.expiresAt, now));
+  }
+
+  async getForwardingRules(tempAccountId: string): Promise<ForwardingRule[]> {
+    return await db
+      .select()
+      .from(forwardingRules)
+      .where(eq(forwardingRules.tempAccountId, tempAccountId))
+      .orderBy(desc(forwardingRules.createdAt));
+  }
+
+  async createForwardingRule(rule: InsertForwardingRule): Promise<ForwardingRule> {
+    const [forwardingRule] = await db
+      .insert(forwardingRules)
+      .values(rule)
+      .returning();
+    return forwardingRule;
+  }
+
+  async updateForwardingRule(id: string, isActive: boolean): Promise<void> {
+    await db
+      .update(forwardingRules)
+      .set({ isActive })
+      .where(eq(forwardingRules.id, id));
+  }
+
+  async deleteForwardingRule(id: string): Promise<void> {
+    await db.delete(forwardingRules).where(eq(forwardingRules.id, id));
   }
 
   private async cleanupExpiredAccounts(): Promise<void> {

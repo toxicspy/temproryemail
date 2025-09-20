@@ -6,6 +6,7 @@ import Header from "@/components/header";
 import EmailGenerator from "@/components/email-generator";
 import EmailInbox from "@/components/email-inbox";
 import EmailViewer from "@/components/email-viewer";
+import ForwardingSettings from "@/components/forwarding-settings";
 import Stats from "@/components/stats";
 import { useWebSocket } from "@/hooks/use-websocket";
 import { type Email, type TempAccount } from "@shared/schema";
@@ -119,7 +120,7 @@ export default function Home() {
         />
 
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-          <div className="lg:col-span-2">
+          <div className="lg:col-span-2 space-y-8">
             <EmailInbox
               emails={emails}
               isLoading={emailsLoading}
@@ -129,6 +130,8 @@ export default function Home() {
               onDeleteAll={handleDeleteAll}
               onRefresh={handleRefreshInbox}
             />
+            
+            <ForwardingSettings currentAccount={currentAccount} />
           </div>
           
           <div className="lg:col-span-1">

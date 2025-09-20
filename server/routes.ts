@@ -2,7 +2,7 @@ import type { Express } from "express";
 import { createServer, type Server } from "http";
 import { WebSocketServer, WebSocket } from "ws";
 import { storage } from "./storage";
-import { insertEmailSchema, insertTempAccountSchema } from "@shared/schema";
+import { insertEmailSchema, insertTempAccountSchema, insertForwardingRuleSchema } from "@shared/schema";
 import { z } from "zod";
 
 const clients = new Map<string, WebSocket[]>();
@@ -92,6 +92,9 @@ export async function registerRoutes(app: Express): Promise<Server> {
       const emailData = insertEmailSchema.parse(req.body);
       const email = await storage.createEmail(emailData);
       
+      // Check for forwarding rules and forward email
+      await handleEmailForwarding(email);
+      
       // Broadcast to connected clients
       broadcastToEmail(email.to, {
         type: 'new_email',
@@ -156,7 +159,109 @@ export async function registerRoutes(app: Express): Promise<Server> {
     }
   });
 
+  // Forwarding rules endpoints
+  app.get('/api/account/:email/forwarding', async (req, res) => {
+    try {
+      const { email } = req.params;
+      const account = await storage.getTempAccount(email);
+      if (!account) {
+        res.status(404).json({ message: 'Account not found' });
+        return;
+      }
+      const rules = await storage.getForwardingRules(account.id);
+      res.json(rules);
+    } catch (error) {
+      res.status(500).json({ message: 'Failed to fetch forwarding rules' });
+    }
+  });
+
+  app.post('/api/account/:email/forwarding', async (req, res) => {
+    try {
+      const { email } = req.params;
+      const account = await storage.getTempAccount(email);
+      if (!account) {
+        res.status(404).json({ message: 'Account not found' });
+        return;
+      }
+      
+      const ruleData = insertForwardingRuleSchema.parse({
+        tempAccountId: account.id,
+        forwardToEmail: req.body.forwardToEmail,
+        isActive: req.body.isActive ?? true
+      });
+      
+      const rule = await storage.createForwardingRule(ruleData);
+      res.json(rule);
+    } catch (error) {
+      if (error instanceof z.ZodError) {
+        res.status(400).json({ message: 'Invalid forwarding rule data', errors: error.errors });
+      } else {
+        res.status(500).json({ message: 'Failed to create forwarding rule' });
+      }
+    }
+  });
+
+  app.patch('/api/forwarding/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      const { isActive } = req.body;
+      await storage.updateForwardingRule(id, isActive);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(500).json({ message: 'Failed to update forwarding rule' });
+    }
+  });
+
+  app.delete('/api/forwarding/:id', async (req, res) => {
+    try {
+      const { id } = req.params;
+      await storage.deleteForwardingRule(id);
+      res.json({ success: true });
+    } catch (error) {
+      res.status(500).json({ message: 'Failed to delete forwarding rule' });
+    }
+  });
+
   return httpServer;
+}
+
+async function handleEmailForwarding(email: any) {
+  try {
+    // Get the temp account for this email
+    const account = await storage.getTempAccount(email.to);
+    if (!account) return;
+    
+    // Get active forwarding rules for this account
+    const forwardingRules = await storage.getForwardingRules(account.id);
+    const activeRules = forwardingRules.filter(rule => rule.isActive);
+    
+    if (activeRules.length > 0) {
+      console.log(`📧 Forwarding email "${email.subject}" from ${email.from} to:`, 
+        activeRules.map(rule => rule.forwardToEmail).join(', '));
+      
+      // In a real implementation, this would send actual emails via SMTP/API
+      // For now, we'll log the forwarding action and create notification records
+      for (const rule of activeRules) {
+        // Here you would integrate with email service (SendGrid, AWS SES, etc.)
+        // await sendEmailViaService({
+        //   to: rule.forwardToEmail,
+        //   from: 'noreply@tempmail.plus',
+        //   subject: `[Forwarded] ${email.subject}`,
+        //   html: `
+        //     <p>This email was forwarded from your temporary address: <strong>${email.to}</strong></p>
+        //     <hr>
+        //     <p><strong>From:</strong> ${email.from}</p>
+        //     <p><strong>Subject:</strong> ${email.subject}</p>
+        //     <div>${email.htmlContent || email.textContent}</div>
+        //   `
+        // });
+        
+        console.log(`✅ Would forward to: ${rule.forwardToEmail}`);
+      }
+    }
+  } catch (error) {
+    console.error('Error handling email forwarding:', error);
+  }
 }
 
 function generateRandomUsername(): string {
