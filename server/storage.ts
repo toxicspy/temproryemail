@@ -1,5 +1,6 @@
-import { type Email, type InsertEmail, type TempAccount, type InsertTempAccount } from "@shared/schema";
-import { randomUUID } from "crypto";
+import { type Email, type InsertEmail, type TempAccount, type InsertTempAccount, emails, tempAccounts } from "@shared/schema";
+import { db } from "./db";
+import { eq, lt, gt, desc } from "drizzle-orm";
 
 export interface IStorage {
   // Email operations
@@ -16,14 +17,8 @@ export interface IStorage {
   getActiveTempAccounts(): Promise<TempAccount[]>;
 }
 
-export class MemStorage implements IStorage {
-  private emails: Map<string, Email>;
-  private tempAccounts: Map<string, TempAccount>;
-
+export class DatabaseStorage implements IStorage {
   constructor() {
-    this.emails = new Map();
-    this.tempAccounts = new Map();
-    
     // Clean up expired accounts periodically
     setInterval(() => {
       this.cleanupExpiredAccounts();
@@ -31,86 +26,87 @@ export class MemStorage implements IStorage {
   }
 
   async getEmails(accountEmail: string): Promise<Email[]> {
-    return Array.from(this.emails.values())
-      .filter(email => email.to === accountEmail)
-      .sort((a, b) => new Date(b.receivedAt).getTime() - new Date(a.receivedAt).getTime());
+    return await db
+      .select()
+      .from(emails)
+      .where(eq(emails.to, accountEmail))
+      .orderBy(desc(emails.receivedAt));
   }
 
   async createEmail(insertEmail: InsertEmail): Promise<Email> {
-    const id = randomUUID();
-    const email: Email = {
-      ...insertEmail,
-      id,
-      receivedAt: new Date(),
-      isRead: false,
-      htmlContent: insertEmail.htmlContent ?? null,
-    };
-    this.emails.set(id, email);
+    const [email] = await db
+      .insert(emails)
+      .values({
+        ...insertEmail,
+        htmlContent: insertEmail.htmlContent ?? null,
+      })
+      .returning();
     return email;
   }
 
   async deleteEmail(id: string): Promise<void> {
-    this.emails.delete(id);
+    await db.delete(emails).where(eq(emails.id, id));
   }
 
   async deleteAllEmails(accountEmail: string): Promise<void> {
-    const emailsToDelete = Array.from(this.emails.entries())
-      .filter(([_, email]) => email.to === accountEmail)
-      .map(([id, _]) => id);
-    
-    emailsToDelete.forEach(id => this.emails.delete(id));
+    await db.delete(emails).where(eq(emails.to, accountEmail));
   }
 
   async markEmailAsRead(id: string): Promise<void> {
-    const email = this.emails.get(id);
-    if (email) {
-      email.isRead = true;
-      this.emails.set(id, email);
-    }
+    await db
+      .update(emails)
+      .set({ isRead: true })
+      .where(eq(emails.id, id));
   }
 
   async getTempAccount(email: string): Promise<TempAccount | undefined> {
-    return this.tempAccounts.get(email);
+    const [account] = await db
+      .select()
+      .from(tempAccounts)
+      .where(eq(tempAccounts.email, email));
+    return account || undefined;
   }
 
   async createTempAccount(insertAccount: InsertTempAccount): Promise<TempAccount> {
-    const id = randomUUID();
     const now = new Date();
     const expiresAt = new Date(now.getTime() + 24 * 60 * 60 * 1000); // 24 hours
     
-    const account: TempAccount = {
-      ...insertAccount,
-      id,
-      createdAt: now,
-      expiresAt,
-    };
-    
-    this.tempAccounts.set(insertAccount.email, account);
+    const [account] = await db
+      .insert(tempAccounts)
+      .values({
+        ...insertAccount,
+        expiresAt,
+      })
+      .returning();
     return account;
   }
 
   async deleteTempAccount(email: string): Promise<void> {
-    this.tempAccounts.delete(email);
-    // Also delete all emails for this account
+    // Delete all emails for this account first
     await this.deleteAllEmails(email);
+    // Then delete the account
+    await db.delete(tempAccounts).where(eq(tempAccounts.email, email));
   }
 
   async getActiveTempAccounts(): Promise<TempAccount[]> {
     const now = new Date();
-    return Array.from(this.tempAccounts.values())
-      .filter(account => new Date(account.expiresAt) > now);
+    return await db
+      .select()
+      .from(tempAccounts)
+      .where(gt(tempAccounts.expiresAt, now));
   }
 
   private async cleanupExpiredAccounts(): Promise<void> {
     const now = new Date();
-    const expiredAccounts = Array.from(this.tempAccounts.entries())
-      .filter(([_, account]) => new Date(account.expiresAt) <= now)
-      .map(([email, _]) => email);
+    const expiredAccounts = await db
+      .select({ email: tempAccounts.email })
+      .from(tempAccounts)
+      .where(lt(tempAccounts.expiresAt, now));
     
-    for (const email of expiredAccounts) {
-      await this.deleteTempAccount(email);
+    for (const account of expiredAccounts) {
+      await this.deleteTempAccount(account.email);
     }
   }
 }
 
-export const storage = new MemStorage();
+export const storage = new DatabaseStorage();
